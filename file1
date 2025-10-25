@@ -1,0 +1,130 @@
+# Real-Time-Leak-Detection-in-Infrastructure
+# ------------------------------------------
+# This script simulates infrastructure leak detection using synthetic sensor data.
+# It demonstrates real-time anomaly detection with Isolation Forest and rolling z-scores.
+
+import numpy as np
+import pandas as pd
+from datetime import datetime, timedelta
+from sklearn.ensemble import IsolationForest
+import matplotlib.pyplot as plt
+
+# ---------------------------
+# 1. Generate synthetic data
+# ---------------------------
+
+def generate_synthetic_data(duration_seconds=1800, sample_rate_hz=1, n_sensors=3):
+    """Generate synthetic time-series sensor data with injected leaks."""
+    n = duration_seconds * sample_rate_hz
+    timestamps = [datetime.now() + timedelta(seconds=i) for i in range(n)]
+
+    data = {"timestamp": timestamps}
+    for s in range(n_sensors):
+        base_pressure = 50 + 0.2 * np.sin(np.linspace(0, 8*np.pi, n))
+        base_flow = 10 + 0.1 * np.cos(np.linspace(0, 5*np.pi, n))
+        base_vib = 0.5 * np.abs(np.sin(np.linspace(0, 10*np.pi, n)))
+
+        noise_p = np.random.normal(0, 0.4, n)
+        noise_f = np.random.normal(0, 0.2, n)
+        noise_v = np.random.normal(0, 0.05, n)
+
+        data[f"pressure_s{s}"] = base_pressure + noise_p
+        data[f"flow_s{s}"] = base_flow + noise_f
+        data[f"vibration_s{s}"] = base_vib + noise_v
+
+    df = pd.DataFrame(data)
+    df["is_leak"] = 0
+
+    # Inject leaks at random intervals
+    leak_events = []
+    for _ in range(3):
+        start = np.random.randint(200, n - 100)
+        end = start + np.random.randint(30, 90)
+        sensor = np.random.randint(0, n_sensors)
+
+        df.loc[start:end, f"pressure_s{sensor}"] -= np.linspace(0.5, 3.0, end - start + 1)
+        df.loc[start:end, f"flow_s{sensor}"] += np.linspace(0.3, 2.5, end - start + 1)
+        df.loc[start:end, f"vibration_s{sensor}"] += np.linspace(0.1, 1.0, end - start + 1)
+        df.loc[start:end, "is_leak"] = 1
+        leak_events.append((start, end, sensor))
+
+    return df, leak_events
+
+
+# --------------------------------
+# 2. Feature extraction & training
+# --------------------------------
+
+def prepare_features(df):
+    features = pd.DataFrame(index=df.index)
+    cols = [c for c in df.columns if c.startswith(("pressure_", "flow_", "vibration_"))]
+    for c in cols:
+        features[c] = df[c]
+        features[f"{c}_diff"] = df[c].diff().fillna(0)
+        features[f"{c}_mean5"] = df[c].rolling(5, min_periods=1).mean()
+    return features.fillna(0)
+
+
+# ------------------------
+# 3. Train IsolationForest
+# ------------------------
+
+def train_model(X, df):
+    normal_data = X[df["is_leak"] == 0]
+    model = IsolationForest(n_estimators=200, contamination=0.02, random_state=42)
+    model.fit(normal_data)
+    return model
+
+
+# -------------------------------
+# 4. Real-time leak detection sim
+# -------------------------------
+
+def real_time_detection(df, model, X):
+    """Simulate real-time leak detection"""
+    df["iso_score"] = model.decision_function(X)
+    df["pressure_mean"] = df[[c for c in df.columns if c.startswith("pressure_")]].mean(axis=1)
+
+    # Rolling z-score detection
+    df["z_score"] = (df["pressure_mean"] - df["pressure_mean"].rolling(60, min_periods=10).mean()) / (
+        df["pressure_mean"].rolling(60, min_periods=10).std() + 1e-6
+    )
+
+    df["leak_detected"] = ((df["iso_score"] < -0.1) | (df["z_score"].abs() > 3)).astype(int)
+    return df
+
+
+# -----------------
+# 5. Run the system
+# -----------------
+
+if __name__ == "__main__":
+    # Generate data
+    df, leaks = generate_synthetic_data()
+    print(f"Injected {len(leaks)} leak events at positions: {leaks}")
+
+    # Prepare features & train model
+    X = prepare_features(df)
+    model = train_model(X, df)
+
+    # Simulate real-time detection
+    results = real_time_detection(df, model, X)
+
+    # -----------------
+    # Visualization
+    # -----------------
+    plt.figure(figsize=(12, 5))
+    plt.plot(results["timestamp"], results["pressure_mean"], label="Mean Pressure")
+    plt.scatter(results.loc[results["leak_detected"] == 1, "timestamp"],
+                results.loc[results["leak_detected"] == 1, "pressure_mean"],
+                marker="x", label="Detected Leak")
+    plt.title("Real-Time Leak Detection (Synthetic Data)")
+    plt.xlabel("Time")
+    plt.ylabel("Pressure")
+    plt.legend()
+    plt.tight_layout()
+    plt.show()
+
+    # Save results
+    results.to_csv("Real-Time-Leak-Detection-in-Infrastructure.csv", index=False)
+    print("Results saved to Real-Time-Leak-Detection-in-Infrastructure.csv")
